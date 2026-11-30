@@ -894,13 +894,20 @@
       }
     }
 
-    document.addEventListener("click", (event) => {
+    const onQuickAdd = (event) => {
       const trigger = event.target.closest('[data-shop="quick-add"]');
-      if (!trigger) return;
+      if (!trigger) return false;
       event.preventDefault();
+      event.stopPropagation();
       const handle = trigger.closest("[data-handle]")?.dataset.handle;
       if (handle) open(handle);
-    });
+      return true;
+    };
+    document.addEventListener("click", onQuickAdd, true);
+    document.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      onQuickAdd(event);
+    }, true);
 
     $$("[data-draft-action]", draft).forEach((button) => {
       const action = button.dataset.draftAction;
