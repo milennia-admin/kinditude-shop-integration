@@ -130,6 +130,7 @@
   /* ---------- Cart ---------- */
 
   let cart = null;
+  const gridProducts = new Map(); // handle -> grid product, used by quick add for an instant preview
 
   function assertOk(payload) {
     if (payload?.userErrors?.length) throw new Error(payload.userErrors.map((e) => e.message).join("; "));
@@ -390,6 +391,8 @@
       products.forEach((product, index) => {
         const el = template.cloneNode(true);
         el.dataset.clone = "";
+        el.dataset.handle = product.handle;
+        gridProducts.set(product.handle, product);
         setHidden(el, false);
         const story = parseStory(product);
         const multiple = product.variants.nodes.length > 1;
@@ -745,10 +748,171 @@
     finally { reveal(wrap); }
   }
 
+
+  /* ---------- Quick add (modal on the grid page) ---------- */
+
+  // The modal is the site's Standard Modal (id "quick-add"); it opens through the Lumos modal system.
+  // Markup hooks: [data-shop="quick-add"] on each card, [data-quick] / [data-quick-field] / [data-quick-action] in the modal.
+  const quickStyles = `
+    .pdp_pill_text::after, .pdp_pill_text_alt::after { margin-bottom: 0 !important; }
+    .pdp_add_dots { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 0.45em; opacity: 0; transition: opacity 0.2s ease; pointer-events: none; }
+    .pdp_add_dots span { width: 0.5em; height: 0.5em; border-radius: 50%; background-color: currentColor; animation: pdp-dot-jump 1.1s ease-in-out infinite; }
+    .pdp_add_dots span:nth-child(2) { animation-delay: 0.14s; }
+    .pdp_add_dots span:nth-child(3) { animation-delay: 0.28s; }
+    [data-quick-action="add"][aria-busy="true"] .button_main_text { opacity: 0; }
+    [data-quick-action="add"][aria-busy="true"] .pdp_add_dots { opacity: 1; }
+    @keyframes pdp-dot-jump { 0%, 55%, 100% { transform: translateY(0); } 25% { transform: translateY(-0.3em); } }`;
+
+  function initQuickAdd() {
+    const dialog = $('.modal_dialog[data-modal-target="quick-add"]');
+    if (!dialog) return;
+    const pillsWrap = $('[data-quick-field="pills"]', dialog);
+    const pillTemplate = pillsWrap && $('[data-quick="pill"]', pillsWrap);
+    const addButton = $('[data-quick-action="add"]', dialog);
+    const qtyValue = $('[data-quick-field="qty"]', dialog);
+    const priceEl = $('[data-quick-field="price"]', dialog);
+    const label = addButton && $('[data-quick-field="add-label"]', addButton);
+    const buy = $('[data-quick="buy"]', dialog);
+    let current = null;
+    let quantity = 1;
+    let token = 0; // guards against a slow response landing after the modal was reopened for another product
+
+    document.head.append(Object.assign(document.createElement("style"), { textContent: quickStyles }));
+    $(".button_main_element", addButton)?.append(Object.assign(document.createElement("span"), { className: "pdp_add_dots", innerHTML: "<span></span><span></span><span></span>" }));
+    if (pillTemplate) setHidden(pillTemplate, true);
+
+    const setQuantity = (value) => {
+      quantity = Math.max(1, value);
+      if (qtyValue) qtyValue.textContent = quantity;
+    };
+
+    const showVariant = () => {
+      if (!current) return;
+      if (priceEl) priceEl.textContent = formatMoney(current.price);
+      $$('[data-quick="pill"][data-clone]', dialog).forEach((pill) =>
+        pill.classList.toggle(config.activeClass, pill.dataset.variantId === current.id)
+      );
+      if (label) {
+        if (!addButton.dataset.label) addButton.dataset.label = label.textContent;
+        label.textContent = current.availableForSale ? addButton.dataset.label : "Sold out";
+      }
+      addButton.setAttribute("aria-disabled", String(!current.availableForSale));
+    };
+
+    const renderVariants = (product) => {
+      const variants = product.variants.nodes;
+      const previous = current?.id;
+      current = variants.find((v) => v.id === previous) || variants.find((v) => v.availableForSale) || variants[0];
+      if (pillTemplate) {
+        $$("[data-clone]", pillsWrap).forEach((pill) => pill.remove());
+        variants.forEach((variant) => {
+          const pill = pillTemplate.cloneNode(true);
+          setHidden(pill, false);
+          pill.dataset.clone = "";
+          pill.dataset.variantId = variant.id;
+          $$('[data-quick-field="title"]', pill).forEach((layer) => setPillTitle(layer, variant.title));
+          const edition = editionFor(variant.title);
+          $$('[data-quick-field="edition"]', pill).forEach((node) => {
+            node.textContent = edition ? `Limited Edition: ${edition}` : "";
+            setHidden(node, !edition);
+          });
+          if (!variant.availableForSale) pill.setAttribute("aria-disabled", "true");
+          pill.addEventListener("click", (event) => {
+            event.preventDefault();
+            if (!variant.availableForSale) return;
+            current = variant;
+            showVariant();
+          });
+          pillsWrap.append(pill);
+        });
+        // A single "Default Title" variant needs no picker.
+        if (pillsWrap.parentElement) setHidden(pillsWrap.parentElement, variants.length === 1 && variants[0].title === "Default Title");
+      }
+      showVariant();
+    };
+
+    const fillPreview = (product) => {
+      $$('[data-quick-field="title"]', $('[data-quick="preview"]', dialog)).forEach((el) => (el.textContent = letterName(product.title)));
+      const tagline = parseStory(product).cardTagline;
+      $$('[data-quick-field="tagline"]', dialog).forEach((el) => {
+        el.textContent = tagline || "";
+        setHidden(el, !tagline);
+      });
+      $$('[data-quick-field="image"]', dialog).forEach((img) => {
+        if (!product.featuredImage) return;
+        img.src = product.featuredImage.url;
+        img.removeAttribute("srcset");
+        img.removeAttribute("sizes");
+        img.alt = product.featuredImage.altText || product.title;
+      });
+    };
+
+    async function open(handle) {
+      const run = ++token;
+      const preview = gridProducts.get(handle);
+      current = null;
+      setQuantity(1);
+      if (preview) {
+        fillPreview(preview);
+        if (priceEl) priceEl.textContent = (preview.variants.nodes.length > 1 ? "From " : "") + formatMoney(preview.priceRange.minVariantPrice);
+      }
+      if (pillsWrap) $$("[data-clone]", pillsWrap).forEach((pill) => pill.remove());
+      buy?.setAttribute("aria-busy", "true");
+      window.lumos?.modal?.open("quick-add");
+      try {
+        await cached(
+          `kd_v1:product:${handle}`,
+          async () => {
+            const data = await storefront(
+              `query($h: String!) { product(handle: $h) { ${productFields} descriptionHtml images(first: 10) { nodes { url altText } } } }`,
+              { h: handle }
+            );
+            return data.product;
+          },
+          (product) => { if (run === token && product) renderVariants(product); }
+        );
+      } catch (err) {
+        console.error("[shop]", err);
+      } finally {
+        if (run === token) buy?.removeAttribute("aria-busy");
+      }
+    }
+
+    document.addEventListener("click", (event) => {
+      const trigger = event.target.closest('[data-shop="quick-add"]');
+      if (!trigger) return;
+      event.preventDefault();
+      const handle = trigger.closest("[data-handle]")?.dataset.handle;
+      if (handle) open(handle);
+    });
+
+    $$("[data-quick-action]", dialog).forEach((button) => {
+      const action = button.dataset.quickAction;
+      if (action === "plus" || action === "minus") {
+        button.addEventListener("click", (event) => {
+          event.preventDefault();
+          setQuantity(quantity + (action === "plus" ? 1 : -1));
+        });
+      }
+    });
+
+    addButton?.addEventListener("click", (event) => {
+      event.preventDefault();
+      if (!current?.availableForSale) return;
+      withBusy(addButton, async () => {
+        await Promise.all([addToCart(current.id, quantity), new Promise((resolve) => setTimeout(resolve, 700))]);
+        window.lumos?.modal?.closeAll();
+        // Let the modal's close animation finish before the cart drawer takes over.
+        setTimeout(() => setDrawer(true), 350);
+      });
+    });
+  }
+
   /* ---------- Boot ---------- */
 
   async function boot() {
     initCartUi();
+    initQuickAdd();
     // Cart, grid and product page load in parallel: none of them waits on another.
     const loadCartUi = async () => {
       try { cart = await loadCart(); } catch (err) { console.error("[shop]", err); }
