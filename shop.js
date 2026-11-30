@@ -756,7 +756,8 @@
   // draft concept), so it is dropped on reload. Markup hooks: [data-cart="draft"], [data-draft-field],
   // [data-draft-action], [data-draft="pill"] inside the Nav cart drawer.
   const quickStyles = `
-    .pdp_pill_text::after, .pdp_pill_text_alt::after { margin-bottom: 0 !important; }
+    .cartdraft_size_text::after { margin-bottom: 0 !important; }
+    [data-draft="pill"][aria-disabled="true"] { opacity: 0.4; cursor: not-allowed; }
     .pdp_add_dots { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 0.45em; opacity: 0; transition: opacity 0.2s ease; pointer-events: none; }
     .pdp_add_dots span { width: 0.5em; height: 0.5em; border-radius: 50%; background-color: currentColor; animation: pdp-dot-jump 1.1s ease-in-out infinite; }
     .pdp_add_dots span:nth-child(2) { animation-delay: 0.14s; }
@@ -797,9 +798,11 @@
     const showVariant = () => {
       if (!current) return;
       if (priceEl) priceEl.textContent = formatMoney(current.price);
-      $$('[data-draft="pill"][data-clone]', draft).forEach((pill) =>
-        pill.classList.toggle(config.activeClass, pill.dataset.variantId === current.id)
-      );
+      $$('[data-draft="pill"][data-clone]', draft).forEach((pill) => {
+        const active = pill.dataset.variantId === current.id;
+        pill.classList.toggle(config.activeClass, active);
+        pill.setAttribute("aria-checked", String(active));
+      });
       if (label) {
         if (!confirmButton.dataset.label) confirmButton.dataset.label = label.textContent;
         label.textContent = current.availableForSale ? confirmButton.dataset.label : "Sold out";
@@ -817,10 +820,11 @@
           setHidden(pill, false);
           pill.dataset.clone = "";
           pill.dataset.variantId = variant.id;
+          pill.setAttribute("aria-checked", "false");
           $$('[data-draft-field="title"]', pill).forEach((layer) => setPillTitle(layer, variant.title));
           const edition = editionFor(variant.title);
           $$('[data-draft-field="edition"]', pill).forEach((node) => {
-            node.textContent = edition ? `Limited Edition: ${edition}` : "";
+            node.textContent = edition ? `Edition of ${edition}` : "";
             setHidden(node, !edition);
           });
           if (!variant.availableForSale) pill.setAttribute("aria-disabled", "true");
